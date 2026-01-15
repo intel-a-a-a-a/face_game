@@ -1,8 +1,6 @@
 /**
  * main.js
  * 포즈 인식과 게임 로직을 초기화하고 서로 연결하는 진입점
- *
- * PoseEngine, GameEngine, Stabilizer를 조합하여 애플리케이션을 구동
  */
 
 // 전역 변수
@@ -12,9 +10,6 @@ let stabilizer;
 let ctx;
 let labelContainer;
 
-/**
- * 애플리케이션 초기화
- */
 async function init() {
   const startBtn = document.getElementById("startBtn");
   const stopBtn = document.getElementById("stopBtn");
@@ -29,34 +24,46 @@ async function init() {
       flip: true
     });
 
-    // 2. Stabilizer 초기화
+    // 2. Stabilizer 초기화 (떨림 방지)
     stabilizer = new PredictionStabilizer({
-      threshold: 0.7,
-      smoothingFrames: 3
+      threshold: 0.8, // 80% 이상 확신할 때만 변경
+      smoothingFrames: 5 // 5프레임 동안 안정화
     });
 
-    // 3. GameEngine 초기화 (선택적)
+    // 3. GameEngine 초기화
     gameEngine = new GameEngine();
+    // 캔버스 ID 'canvas' 대신 게임용 큰 캔버스를 쓸 수도 있지만, 
+    // 현재 구조상 style.css에서 canvas 크기를 키우고 여기서도 맞게 설정해야 함.
+    // 하지만 GameEngine 내부에서 'game-canvas'를 쓰도록 변경했으니
+    // index.html에 game-canvas를 추가해야 함.
+    // 일단 여기서는 Pose 화면을 그리는 작은 캔버스만 관리.
 
-    // 4. 캔버스 설정
+    // Pose Canvas
     const canvas = document.getElementById("canvas");
     canvas.width = 200;
     canvas.height = 200;
     ctx = canvas.getContext("2d");
 
-    // 5. Label Container 설정
+    // 4. Label Container 설정
     labelContainer = document.getElementById("label-container");
-    labelContainer.innerHTML = ""; // 초기화
+    labelContainer.innerHTML = "";
     for (let i = 0; i < maxPredictions; i++) {
-      labelContainer.appendChild(document.createElement("div"));
+      const div = document.createElement("div");
+      div.style.marginBottom = "5px";
+      labelContainer.appendChild(div);
     }
 
-    // 6. PoseEngine 콜백 설정
+    // 5. 콜백 연결
     poseEngine.setPredictionCallback(handlePrediction);
     poseEngine.setDrawCallback(drawPose);
 
-    // 7. PoseEngine 시작
+    // 6. 시작
     poseEngine.start();
+
+    // 게임 엔진 초기화 및 시작
+    // gameEngine은 별도의 큰 캔버스를 사용 (index.html 수정 필요)
+    gameEngine.init('game-canvas');
+    startGameMode();
 
     stopBtn.disabled = false;
   } catch (error) {
@@ -66,64 +73,43 @@ async function init() {
   }
 }
 
-/**
- * 애플리케이션 중지
- */
 function stop() {
   const startBtn = document.getElementById("startBtn");
   const stopBtn = document.getElementById("stopBtn");
 
-  if (poseEngine) {
-    poseEngine.stop();
-  }
-
-  if (gameEngine && gameEngine.isGameActive) {
-    gameEngine.stop();
-  }
-
-  if (stabilizer) {
-    stabilizer.reset();
-  }
+  if (poseEngine) poseEngine.stop();
+  if (gameEngine) gameEngine.stop();
+  if (stabilizer) stabilizer.reset();
 
   startBtn.disabled = false;
   stopBtn.disabled = true;
 }
 
-/**
- * 예측 결과 처리 콜백
- * @param {Array} predictions - TM 모델의 예측 결과
- * @param {Object} pose - PoseNet 포즈 데이터
- */
 function handlePrediction(predictions, pose) {
-  // 1. Stabilizer로 예측 안정화
+  // 1. 예측 안정화
   const stabilized = stabilizer.stabilize(predictions);
 
-  // 2. Label Container 업데이트
+  // 2. 라벨 업데이트
   for (let i = 0; i < predictions.length; i++) {
     const classPrediction =
       predictions[i].className + ": " + predictions[i].probability.toFixed(2);
     labelContainer.childNodes[i].innerHTML = classPrediction;
   }
 
-  // 3. 최고 확률 예측 표시
+  // 3. 가장 높은 확률의 포즈 표시
   const maxPredictionDiv = document.getElementById("max-prediction");
-  maxPredictionDiv.innerHTML = stabilized.className || "감지 중...";
+  maxPredictionDiv.innerHTML = stabilized.className || "Waiting...";
 
-  // 4. GameEngine에 포즈 전달 (게임 모드일 경우)
+  // 4. 게임 엔진에 포즈 전달
   if (gameEngine && gameEngine.isGameActive && stabilized.className) {
-    gameEngine.onPoseDetected(stabilized.className);
+    // "Left", "Center", "Right" 전달
+    gameEngine.setPlayerPosition(stabilized.className);
   }
 }
 
-/**
- * 포즈 그리기 콜백
- * @param {Object} pose - PoseNet 포즈 데이터
- */
 function drawPose(pose) {
   if (poseEngine.webcam && poseEngine.webcam.canvas) {
     ctx.drawImage(poseEngine.webcam.canvas, 0, 0);
-
-    // 키포인트와 스켈레톤 그리기
     if (pose) {
       const minPartConfidence = 0.5;
       tmPose.drawKeypoints(pose.keypoints, minPartConfidence, ctx);
@@ -132,27 +118,18 @@ function drawPose(pose) {
   }
 }
 
-// 게임 모드 시작 함수 (선택적 - 향후 확장용)
-function startGameMode(config) {
-  if (!gameEngine) {
-    console.warn("GameEngine이 초기화되지 않았습니다.");
-    return;
-  }
+function startGameMode() {
+  if (!gameEngine) return;
 
-  gameEngine.setCommandChangeCallback((command) => {
-    console.log("새로운 명령:", command);
-    // UI 업데이트 로직 추가 가능
-  });
-
+  // 게임 이벤트 리스너
   gameEngine.setScoreChangeCallback((score, level) => {
-    console.log(`점수: ${score}, 레벨: ${level}`);
-    // UI 업데이트 로직 추가 가능
+    // 필요하면 UI 업데이트 (현재는 캔버스 안에 그림)
   });
 
-  gameEngine.setGameEndCallback((finalScore, finalLevel) => {
-    console.log(`게임 종료! 최종 점수: ${finalScore}, 최종 레벨: ${finalLevel}`);
-    alert(`게임 종료!\n최종 점수: ${finalScore}\n최종 레벨: ${finalLevel}`);
+  gameEngine.setGameEndCallback((score, level, reason) => {
+    alert(`게임 종료! (${reason})\n최종 점수: ${score}`);
   });
 
-  gameEngine.start(config);
+  // 게임 시작
+  gameEngine.start({ timeLimit: 60 });
 }
